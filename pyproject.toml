@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "truevector"
+version = "1.0.0"
+description = "Per-user directional sensitivity calibration applied through Raw Accel"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pygame-ce",
+    "onnxruntime-directml",
+    "pystray",
+    "pillow",
+]
+
+[project.optional-dependencies]
+dev = ["onnx", "pyinstaller", "pytest"]
+
+[project.scripts]
+truevector = "truevector.__main__:main"
+
+[tool.setuptools]
+packages = ["truevector"]
+
+[tool.setuptools.package-data]
+truevector = ["models/*.onnx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
