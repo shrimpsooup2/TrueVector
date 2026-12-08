@@ -2,7 +2,12 @@
 
 Raw input is delivered *after* the Raw Accel filter driver, i.e. these are the counts a
 raw-input game sees. Uses a message-only window with RIDEV_INPUTSINK so it also works
-while another window has focus.
+while another window has focus. Every packet also carries the cursor position at processing
+time (desktop modes measure what the user sees: pixels after Windows pointer ballistics).
+
+Precision Touchpads: Windows synthesizes their cursor motion itself and delivers it as mouse
+raw input with ``hDevice == 0`` (real mice always have a handle), which is how packets are told
+apart. Software-injected input (SendInput) also has no handle and is counted as touchpad.
 """
 
 from __future__ import annotations
@@ -97,14 +102,50 @@ user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, w
 user32.DestroyWindow.argtypes = [wintypes.HWND]
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+
+MONITOR_DEFAULTTONEAREST = 2
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+
+
+def is_touchpad(device: int) -> bool:
+    return device == 0
+
+
+def cursor_pos() -> tuple[int, int]:
+    pt = wintypes.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+def near_screen_edge(x: int, y: int, margin: int = 2) -> bool:
+    """True when (x, y) is within ``margin`` px of its monitor's edge, where the cursor gets
+    stopped by the screen border instead of by the hand."""
+    mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+    if not user32.GetMonitorInfoW(user32.MonitorFromPoint(wintypes.POINT(x, y), MONITOR_DEFAULTTONEAREST),
+                                  ctypes.byref(mi)):
+        return False
+    r = mi.rcMonitor
+    return x - r.left < margin or r.right - 1 - x < margin or y - r.top < margin or r.bottom - 1 - y < margin
 
 
 class Packet(NamedTuple):
     t: float        # perf_counter seconds at WM_INPUT processing
-    device: int     # hDevice (0 for injected input)
+    device: int     # hDevice (0 for Precision Touchpad and injected input)
     dx: int
     dy: int
     buttons: int    # usButtonFlags
+    x: int = 0      # cursor position (physical screen pixels) when the packet was processed
+    y: int = 0
 
 
 class RawInputListener:
@@ -119,6 +160,7 @@ class RawInputListener:
         self._thread = threading.Thread(target=self._run, name="raw-input", daemon=True)
         self._wndproc = WNDPROC(self._proc)  # keep reference alive
         self._buf = RAWINPUT()
+        self._pt = wintypes.POINT()
 
     def start(self) -> "RawInputListener":
         self._thread.start()
@@ -151,8 +193,9 @@ class RawInputListener:
                 if not (m.usFlags & MOUSE_MOVE_ABSOLUTE):
                     now = time.perf_counter()
                     self.last_input = now
+                    user32.GetCursorPos(ctypes.byref(self._pt))
                     self.packets.append(Packet(now, self._buf.header.hDevice or 0, m.lLastX, m.lLastY,
-                                               m.usButtonFlags))
+                                               m.usButtonFlags, self._pt.x, self._pt.y))
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
         if msg == WM_CLOSE:
             rid = RAWINPUTDEVICE(1, 2, RIDEV_REMOVE, None)

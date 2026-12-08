@@ -37,13 +37,25 @@ def from_frame(gain: np.ndarray, perp: np.ndarray, refs: np.ndarray) -> np.ndarr
     return refs * gain[:, None] + perp_dir * perp[:, None]
 
 
-def onset_index(u: np.ndarray) -> int:
-    """Last sample still within 1% of the reference before the path first passes 5%."""
+def onset(t: np.ndarray, u: np.ndarray) -> tuple[np.ndarray, int]:
+    """Onset index (last sample still within 1% of the reference before the path first passes 5%)
+    and the sample times, with the onset sample re-stamped if it is stale.
+
+    The start state is stamped when the pointer was last seen at rest (e.g. the previous click),
+    which can be long before it starts moving. A packet carries at most one polling interval of
+    motion, so if the next packet arrives much later than the typical interval, the pointer was
+    still at rest until one interval before it."""
     crossed = np.nonzero(u >= 0.05)[0]
     if len(crossed) == 0:
-        return 0
+        return t, 0
     before = np.nonzero(u[: crossed[0]] <= 0.01)[0]
-    return int(before[-1]) if len(before) else 0
+    i0 = int(before[-1]) if len(before) else 0
+    gaps = np.diff(t[i0 + 1:])
+    step = max(float(np.median(gaps)) if len(gaps) else 0.0, 0.0005)
+    if t[i0 + 1] - t[i0] > 2 * step:
+        t = t.copy()
+        t[i0] = t[i0 + 1] - step
+    return t, i0
 
 
 def features(t: np.ndarray, x: np.ndarray, y: np.ndarray, t_end: float, ref) -> np.ndarray | None:
@@ -57,7 +69,7 @@ def features(t: np.ndarray, x: np.ndarray, y: np.ndarray, t_end: float, ref) -> 
     if d <= 0:
         return None
     u, v = to_frame(x, y, ref)
-    i0 = onset_index(u)
+    t, i0 = onset(np.asarray(t, dtype=np.float64), u)
     t0 = t[i0]
     dur = t_end - t0
     if dur < MIN_DURATION:
@@ -78,7 +90,7 @@ def heuristic_primary(t: np.ndarray, x: np.ndarray, y: np.ndarray, t_end: float,
     """Classic velocity-threshold segmentation: end of primary = first time after peak speed where
     speed drops below 10% of peak or reaches a local minimum. Baseline for the learned model."""
     u, v = to_frame(x, y, ref)
-    i0 = onset_index(u)
+    t, i0 = onset(np.asarray(t, dtype=np.float64), u)
     grid = np.arange(t[i0], t_end, 0.002)
     if len(grid) < 5:
         return float(u[-1]), float(v[-1])

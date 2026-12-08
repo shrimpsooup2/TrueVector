@@ -1,9 +1,10 @@
-"""Glue: movements -> primary endpoints (FlickNet) -> physical records -> fit -> Raw Accel."""
+"""Glue: movements -> primary endpoints (FlickNet) -> physical records -> fit -> Raw Accel / touchpad."""
 
 from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import trajectory
+from . import touchpad, trajectory
 from .fit import FitResult, fit
 from .rawaccel import Directional, RawAccel, RawAccelError, directional_of, inverse, with_directional
 from .store import Profile, Store
@@ -25,6 +26,22 @@ class Movement:
     y: np.ndarray
     t_end: float
     ref: np.ndarray
+
+
+def desktop_movement(t, x, y, t_end: float, target, counts) -> Movement | None:
+    """Movement measured in cursor pixels (what the user sees on the desktop), rescaled to the
+    output counts the device produced. Windows pointer ballistics (Enhance Pointer Precision, the
+    touchpad curve) scale each packet's magnitude but keep its direction, so one scalar per
+    movement converts pixels to counts without changing any directional ratio.
+
+    t/x/y start with the (0, 0) rest sample; ``target`` is the target center relative to the start
+    (pixels); ``counts`` the summed device counts of the movement."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    disp, c = math.hypot(x[-1], y[-1]), math.hypot(*counts)
+    if disp < 1 or c < 1:
+        return None
+    k = c / disp
+    return Movement(np.asarray(t, float), x * k, y * k, t_end, np.asarray(target, float) * k)
 
 
 def primary_endpoints(model, moves: list[Movement]) -> tuple[np.ndarray, np.ndarray]:
@@ -60,6 +77,8 @@ def load_session(path: Path) -> dict:
 
 
 def session_moves(session: dict) -> tuple[list[Movement], np.ndarray]:
+    if session.get("kind") == "desktop":
+        return _desktop_session_moves(session)
     # center targets reached after a timeout can be right next to the crosshair: not a flick
     min_counts = 0.5 * session["min_counts"]
     moves, targets = [], []
@@ -73,6 +92,20 @@ def session_moves(session: dict) -> tuple[list[Movement], np.ndarray]:
         moves.append(Movement(t, x, y, tr["t_click"], tgt))
         targets.append(tgt)
     return moves, np.array(targets).reshape(-1, 2)
+
+
+def _desktop_session_moves(session: dict) -> tuple[list[Movement], np.ndarray]:
+    min_px = 0.5 * session["min_px"]
+    moves = []
+    for tr in session["trials"]:
+        if not tr["hit"] or len(tr["t"]) < 2 or np.hypot(*tr["target"]) < min_px:
+            continue
+        m = desktop_movement(np.concatenate([[0.0], tr["t"]]), np.concatenate([[0.0], tr["x"]]),
+                             np.concatenate([[0.0], tr["y"]]), tr["t_click"], tr["target"],
+                             (sum(tr["dx"]), sum(tr["dy"])))
+        if m is not None:
+            moves.append(m)
+    return moves, np.array([m.ref for m in moves]).reshape(-1, 2)
 
 
 def import_session(store: Store, profile: Profile, path: Path, model) -> int:
@@ -102,7 +135,7 @@ class TransformCache:
 
     def get(self, profile: Profile) -> Directional:
         ra = rawaccel(self.store)
-        if ra is None:
+        if ra is None or profile.is_trackpad:   # Raw Accel never sees Precision Touchpad motion
             return Directional()
         key = (str(ra.settings_path), os.path.getmtime(ra.settings_path), profile.rawaccel_profile)
         if key != self._key:
@@ -147,3 +180,53 @@ def apply(store: Store, profile: Profile, params: Directional, source: str, n: i
     profile.history = profile.history[-200:]
     store.save(profile)
     store.set_active(profile.slug)
+
+
+# ---- trackpad (Windows touchpad cursor speed; no directional correction possible)
+
+@dataclass
+class SpeedSuggestion:
+    gain: float         # measured median primary-submovement gain
+    current: int        # touchpad cursor speed now
+    suggested: int
+    n: int
+
+
+def touchpad_changed_at(profile: Profile) -> float:
+    """When TrueVector last set this profile's touchpad speed (0 if never)."""
+    return max((h["ts"] for h in profile.history if "touchpad_speed" in h), default=0.0)
+
+
+def suggest_touchpad_speed(store: Store, profile: Profile) -> SpeedSuggestion | None:
+    """Speed suggestion from the movements made at the current speed. None when there are too few
+    of them or Windows exposes no touchpad settings."""
+    st = touchpad.state()
+    if st is None:
+        return None
+    P, Q, w, _ = store.load_records(profile.slug, since=touchpad_changed_at(profile))
+    gain = touchpad.primary_gain(P, Q, w)
+    if gain is None:
+        return None
+    return SpeedSuggestion(gain, st.speed, touchpad.suggest_speed(st.speed, gain), len(P))
+
+
+def apply_touchpad(store: Store, profile: Profile, speed: int, source: str, n: int = 0) -> None:
+    """Set the Windows touchpad cursor speed for this trackpad profile and make it active."""
+    st = touchpad.state()
+    if st is None:
+        raise OSError("This Windows version has no touchpad settings API (needs Windows 11 24H2).")
+    if profile.touchpad_base is None:
+        profile.touchpad_base = st.speed
+    touchpad.set_speed(speed)
+    profile.touchpad_speed = speed
+    profile.history.append({"ts": time.time(), "source": source, "n": n, "touchpad_speed": speed})
+    profile.history = profile.history[-200:]
+    store.save(profile)
+    store.set_active(profile.slug)
+
+
+def restore_touchpad(store: Store, profile: Profile) -> None:
+    """Put back the touchpad speed Windows had before TrueVector first changed it."""
+    if profile.touchpad_base is None:
+        return
+    apply_touchpad(store, profile, profile.touchpad_base, "restore")

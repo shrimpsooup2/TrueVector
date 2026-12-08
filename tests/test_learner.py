@@ -23,7 +23,7 @@ def run(seg, packets):
 
 
 def test_extracts_click_terminated_movement():
-    seg = Segmenter(min_counts=100)
+    seg = Segmenter(100)
     moves = run(seg, flick(1.0, 400, -150) + click(1.4))
     assert len(moves) == 1
     m = moves[0]
@@ -33,13 +33,13 @@ def test_extracts_click_terminated_movement():
 
 
 def test_rejects_drag():
-    seg = Segmenter(min_counts=100)
+    seg = Segmenter(100)
     pk = [Packet(0.95, 7, 0, 0, BTN_LEFT_DOWN)] + flick(1.0, 400, 0) + [Packet(1.35, 7, 0, 0, BTN_LEFT_UP)]
     assert run(seg, pk + click(1.4)) == []
 
 
 def test_rejects_long_dwell_small_and_wandering_moves():
-    seg = Segmenter(min_counts=100)
+    seg = Segmenter(100)
     assert run(seg, flick(1.0, 400, 0) + click(1.8)) == []           # clicked long after stopping
     assert run(seg, flick(3.0, 40, 0) + click(3.4)) == []            # too small
     there = flick(5.0, 400, 0)
@@ -48,7 +48,7 @@ def test_rejects_long_dwell_small_and_wandering_moves():
 
 
 def test_devices_are_segmented_independently():
-    seg = Segmenter(min_counts=100)
+    seg = Segmenter(100)
     a = flick(1.0, 400, 0)
     b = [Packet(p.t + 0.0005, 9, 3, 0, 0) for p in a[::40]]   # second device jiggling meanwhile
     pk = sorted(a + b, key=lambda p: p.t) + click(1.4)

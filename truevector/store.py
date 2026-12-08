@@ -1,6 +1,6 @@
 """Persistent state under %APPDATA%/TrueVector (override with TRUEVECTOR_HOME).
 
-config.json                       {rawaccel_dir, active_profile}
+config.json                       {rawaccel_dir, active_profile (mouse), active_touchpad}
 profiles/<slug>/profile.json      settings, Raw Accel baseline snapshot, current params, history
 profiles/<slug>/movements.jsonl   {ts, src: cal|live, p, q} physical-count vectors only
 profiles/<slug>/sessions/         raw calibration sessions (gzip JSON)
@@ -42,10 +42,16 @@ def _write_json(path: Path, data) -> None:
     os.replace(tmp, path)
 
 
+MODES = ("game", "work")
+DEVICES = ("mouse", "trackpad")
+
+
 @dataclass
 class Profile:
     name: str
     slug: str = ""
+    mode: str = "game"                      # game: in-game aim trainer; work: desktop pointer
+    device: str = "mouse"                   # mouse: Raw Accel; trackpad: Windows touchpad speed only
     rawaccel_profile: str | None = None
     dpi: int = 800
     cm360: float = 35.0                     # in-game cm/360 at the baseline Raw Accel settings
@@ -61,6 +67,21 @@ class Profile:
     history: list = field(default_factory=list)
     last_auto_apply: float = 0.0
     live_since_fit: int = 0
+    touchpad_speed: int | None = None       # cursor speed this (trackpad) profile applies
+    touchpad_base: int | None = None        # Windows touchpad speed before TrueVector changed it
+
+    @property
+    def is_trackpad(self) -> bool:
+        return self.device == "trackpad"
+
+    @property
+    def is_game(self) -> bool:
+        return self.mode == "game" and not self.is_trackpad
+
+    @property
+    def label(self) -> str:
+        kind = "trackpad" if self.is_trackpad else f"{self.mode} · mouse"
+        return f"{self.name} ({kind})"
 
     @property
     def base_d(self) -> Directional:
@@ -88,11 +109,11 @@ class Store:
         self.backups_dir = self.root / "backups"
         self.config_path = self.root / "config.json"
         self.lock = threading.RLock()
-        self.config = {"rawaccel_dir": None, "active_profile": None}
+        self.config = {"rawaccel_dir": None, "active_profile": None, "active_touchpad": None}
         if self.config_path.is_file():
             self.config.update(json.loads(self.config_path.read_text(encoding="utf-8")))
-        if not self.list_profiles():
-            self.create("Default")
+        if all(p.is_trackpad for p in self.list_profiles()):
+            self.create(self._free_name("Default"))
 
     # ---- config
     def save_config(self) -> None:
@@ -101,12 +122,24 @@ class Store:
 
     @property
     def active_slug(self) -> str:
-        slugs = [p.slug for p in self.list_profiles()]
+        """Active mouse profile (game or work): the one whose settings are in Raw Accel."""
+        slugs = [p.slug for p in self.list_profiles() if not p.is_trackpad]
         a = self.config.get("active_profile")
         return a if a in slugs else slugs[0]
 
+    @property
+    def active_touchpad_slug(self) -> str | None:
+        """Active trackpad profile, if the user activated one."""
+        a = self.config.get("active_touchpad")
+        return a if a in [p.slug for p in self.list_profiles() if p.is_trackpad] else None
+
     def set_active(self, slug: str) -> None:
-        self.config["active_profile"] = slug
+        key = "active_touchpad" if self.load(slug).is_trackpad else "active_profile"
+        self.config[key] = slug
+        self.save_config()
+
+    def deactivate_touchpad(self) -> None:
+        self.config["active_touchpad"] = None
         self.save_config()
 
     # ---- profiles
@@ -146,7 +179,17 @@ class Store:
             raise ValueError(f"A profile named '{name}' already exists.")
         return name
 
-    def create(self, name: str, copy_from: str | None = None) -> Profile:
+    def _free_name(self, name: str) -> str:
+        taken = {p.name.casefold() for p in self.list_profiles()}
+        out, i = name, 2
+        while out.casefold() in taken:
+            out, i = f"{name} {i}", i + 1
+        return out
+
+    def create(self, name: str, copy_from: str | None = None, mode: str = "game", device: str = "mouse") -> Profile:
+        """New profile; a copy keeps the source's mode and device."""
+        if mode not in MODES or device not in DEVICES:
+            raise ValueError(f"Unknown profile type {mode}/{device}.")
         with self.lock:
             name = self._check_name(name)
             slug = self._unique_slug(name)
@@ -155,7 +198,7 @@ class Store:
                 p = self.load(slug)
                 p.name, p.slug = name, slug
             else:
-                p = Profile(name=name, slug=slug)
+                p = Profile(name=name, slug=slug, mode="work" if device == "trackpad" else mode, device=device)
             self.save(p)
             return p
 
@@ -167,12 +210,14 @@ class Store:
 
     def delete(self, slug: str) -> None:
         with self.lock:
-            if len(self.list_profiles()) <= 1:
-                raise ValueError("Cannot delete the last profile.")
+            p = self.load(slug)
+            if not p.is_trackpad and sum(not q.is_trackpad for q in self.list_profiles()) <= 1:
+                raise ValueError("Cannot delete the last mouse profile.")
             shutil.rmtree(self._dir(slug))
-            if self.config.get("active_profile") == slug:
-                self.config["active_profile"] = None
-                self.save_config()
+            for key in ("active_profile", "active_touchpad"):
+                if self.config.get(key) == slug:
+                    self.config[key] = None
+            self.save_config()
 
     def sessions_dir(self, slug: str) -> Path:
         d = self._dir(slug) / "sessions"
@@ -193,8 +238,9 @@ class Store:
             with path.open("a", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
 
-    def load_records(self, slug: str, now: float | None = None):
-        """Returns (P, Q, weight, src) with recency/source weighting; prunes old records on disk."""
+    def load_records(self, slug: str, now: float | None = None, since: float = 0.0):
+        """Returns (P, Q, weight, src) with recency/source weighting for records newer than ``since``;
+        prunes old records on disk."""
         now = time.time() if now is None else now
         path = self._dir(slug) / "movements.jsonl"
         with self.lock:
@@ -206,6 +252,7 @@ class Store:
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text("".join(json.dumps(r) + "\n" for r in keep), encoding="utf-8")
                 os.replace(tmp, path)
+        keep = [r for r in keep if r["ts"] >= since]
         if not keep:
             return np.zeros((0, 2)), np.zeros((0, 2)), np.zeros(0), np.zeros(0, dtype="<U4")
         P = np.array([r["p"] for r in keep], float)

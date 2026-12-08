@@ -18,7 +18,8 @@ each direction, fits a small directional correction, and writes it into a Raw Ac
 ## Requirements
 
 - Windows 10/11 x64
-- Raw Accel installed and its driver active (`writer.exe` next to `settings.json`)
+- Raw Accel installed and its driver active (`writer.exe` next to `settings.json`) for mouse profiles
+- Trackpad profiles: a Precision Touchpad; setting its speed needs Windows 11 24H2 or later
 
 ## Usage
 
@@ -37,25 +38,56 @@ each direction, fits a small directional correction, and writes it into a Raw Ac
 
 ### Profiles
 
-Each profile (per game, per mouse, …) has its own DPI, sensitivity, target Raw Accel profile, data and
+Each profile (per game, per mouse, …) has its own settings, target Raw Accel profile, data and
 history. The *New*, *Duplicate*, *Rename* and *Delete* buttons next to the profile selector manage them.
-Names are unique (case-insensitive).
+Names are unique (case-insensitive). A new profile is one of three types:
+
+| Type | Calibrates | Applies through |
+| --- | --- | --- |
+| Game · mouse | flicks in a 3D trainer at your in-game sensitivity | Raw Accel directional settings |
+| Work · mouse | desktop pointing at your Windows pointer settings | Raw Accel directional settings |
+| Work · trackpad | desktop pointing with the touchpad | Windows touchpad cursor speed only |
+
+### Work mode (everyday desktop use)
+
+Work profiles calibrate with the normal Windows cursor instead of a game camera: *Start calibration*
+shows button-sized targets of different sizes and distances, and you point and click them with the
+mouse or the trackpad. Movements are measured in cursor pixels, so Windows pointer speed, *Enhance pointer
+precision* and the touchpad's speed curve are all part of what is measured. Movements stopped by a
+screen edge or disturbed by another pointing device are discarded.
+
+Work · mouse profiles are fitted and applied to Raw Accel exactly like game profiles.
+
+Trackpad profiles measure your directional bias the same way and show it, but Raw Accel can't see
+Precision Touchpad input and Windows has one touchpad speed for every direction. So only the overall
+speed is corrected: TrueVector suggests a touchpad cursor speed (1–20) that brings your first stroke to
+just short of the target, at most one step (or ×1.25) per change, measured again at each new speed.
+*Apply suggested speed* sets it; *Restore Windows speed* puts back the speed you had before.
+
+### Switching modes
+
+Switching is manual. Pick a profile in the window's profile selector, or right-click the tray icon:
+*Mouse profile* switches the active mouse profile (game or work) and applies its Raw Accel settings,
+*Trackpad profile* switches the active trackpad profile or turns trackpad learning *Off* (the touchpad
+speed is left as it is). One mouse and one trackpad profile are active at a time, and everyday learning
+feeds each device's movements to its own active profile.
 
 ### Everyday learning
 
-With *Learn from everyday clicks* on, TrueVector reads raw mouse input in the background and keeps
-clean aimed movements that end in a left click (from rest, 0.12–1.6 s, mostly straight). Only movement
-vectors are stored: no window titles, screen positions or keystrokes. Learning pauses during
-calibration.
+With *Learn from everyday clicks* on, TrueVector reads raw mouse and touchpad input in the background
+and keeps clean aimed movements that end in a left click (from rest, 0.12–1.6 s, mostly straight; up
+to 2.5 s with finger lifts on a trackpad). Only movement vectors are stored: no window titles, screen
+positions or keystrokes. Learning pauses during calibration.
 
 With *Auto-apply small corrections* on, after at least 100 new movements (and at most every 20
-minutes, only while the mouse is idle) the profile is refit and Raw Accel is nudged toward the fit in
-small steps (≤3 % per ratio, ≤1° rotation per step).
+minutes, only while the pointer is idle) the profile is refit and Raw Accel is nudged toward the fit in
+small steps (≤3 % per ratio, ≤1° rotation per step); trackpad profiles move the touchpad speed one
+suggestion step.
 
 ### Command line
 
 ```
-TrueVector.exe info                         # accelerator, Raw Accel folder, profiles
+TrueVector.exe info                         # accelerator, Raw Accel folder, touchpad, profiles
 TrueVector.exe calibrate --profile <slug> --out session.json.gz
 ```
 
@@ -91,6 +123,8 @@ The device in use is shown in the status bar and by `TrueVector.exe info`.
 
 - The correction is a global rotation plus four half-axis gains, as Raw Accel's directional settings
   allow. Finer per-angle shapes can't be expressed.
+- Trackpads get no directional correction (see Work mode). The touchpad speed curve is undocumented,
+  so speed suggestions converge over a few measure-and-step rounds rather than in one jump.
 - Acceleration curves are left untouched and ignored by the fit. *By component* accel mode,
   anisotropic domain/range weights and angle snapping make the fit approximate (the app warns).
 - The Raw Accel `writer.exe` integration supports the 1.6 and 1.7+ settings formats but was tested

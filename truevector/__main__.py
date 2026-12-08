@@ -43,24 +43,32 @@ def main(argv: list[str] | None = None) -> int:
         store = Store()
         p = store.load(args.profile)
         d = pipeline.TransformCache(store).get(p)
-        dpc = trainer.degrees_per_count(p.cm360, p.dpi, p.base_d.s)
-        n = trainer.run(p.dpi, d, dpc, p.fov, p.rounds, p.round_seconds, args.out)
+        if p.is_game:
+            dpc = trainer.degrees_per_count(p.cm360, p.dpi, p.base_d.s)
+            n = trainer.run(p.dpi, d, dpc, p.fov, p.rounds, p.round_seconds, args.out)
+        else:
+            n = trainer.run_desktop(p.device, d, p.rounds, p.round_seconds, args.out)
         print(f"{n} hits recorded -> {args.out}")
         return 0
 
     if args.cmd == "info":
-        from . import flicknet, pipeline
+        from . import flicknet, pipeline, touchpad
         from .store import Store
         net = flicknet.load(log=lambda s: None)
         print(f"FlickNet device: {net.label if net else 'unavailable (heuristic segmentation)'}")
         store = Store()
         ra = pipeline.rawaccel(store)
         print(f"Raw Accel: {ra.dir if ra else 'not configured'}")
+        tp = touchpad.state()
+        print("Touchpad: " + ("settings API unavailable (needs Windows 11 24H2)" if tp is None else
+                              f"present={tp.present} enabled={tp.enabled} cursor speed {tp.speed}"))
+        active = {store.active_slug, store.active_touchpad_slug}
         for p in store.list_profiles():
             c = store.record_counts(p.slug)
-            mark = "*" if p.slug == store.active_slug else " "
-            print(f"{mark} {p.name} [{p.slug}] -> Raw Accel '{p.rawaccel_profile}'  "
-                  f"calibration {c['cal']} / live {c['live']} movements  current {p.current_d}")
+            mark = "*" if p.slug in active else " "
+            target = (f"touchpad speed {p.touchpad_speed or '-'}" if p.is_trackpad
+                      else f"Raw Accel '{p.rawaccel_profile}'  current {p.current_d}")
+            print(f"{mark} {p.label} [{p.slug}] -> {target}  calibration {c['cal']} / live {c['live']} movements")
         return 0
 
     if args.cmd == "train-model":
